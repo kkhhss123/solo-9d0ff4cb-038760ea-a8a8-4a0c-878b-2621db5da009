@@ -14,26 +14,58 @@
   .bar{display:inline-block;background:#e5e7eb;border-radius:4px;height:16px;width:420px;vertical-align:middle;overflow:hidden}
   .bar>div{background:#3b82f6;height:16px}
   .bar>div.hot{background:#ef4444}
+  .bar>div.urg{background:#f97316}
   .flash-ok{background:#ecfdf5;border:1px solid #a7f3d0;padding:8px;margin:6px 0;border-radius:4px}
   .flash-error{background:#fef2f2;border:1px solid #fecaca;padding:8px;margin:6px 0;border-radius:4px}
   button{padding:3px 10px;font-size:12px;cursor:pointer}
   .tag{padding:1px 6px;border-radius:3px;font-size:12px;white-space:nowrap}
   .st-RESTORING{background:#fef9c3}.st-READY{background:#dcfce7}
   .st-FAILED{background:#fee2e2}.st-RETURNED{background:#e5e7eb}
+  .urgent{background:#ffedd5;color:#c2410c;border:1px solid #fdba74}
   .mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
   form{display:inline}
   .muted{color:#666;font-size:12px}
+  .sched{background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 14px;font-size:13px}
+  .logbox{max-height:180px;overflow:auto;border:1px solid #e2e8f0;border-radius:4px;margin-top:8px}
+  .logbox table{font-size:12px}
+  .logbox th,.logbox td{padding:3px 6px}
 </style>
 </head>
 <body>
 <h1>冷存录波包调阅平台</h1>
-<div class="muted">检修员复核振动异常专用 · 页面每 2 秒自动刷新</div>
+<div class="muted">检修员复核振动异常专用 · 故障复核可提交加急申请 · 页面每 2 秒自动刷新</div>
 
 {% with messages = get_flashed_messages(with_categories=true) %}
   {% for category, m in messages %}
     <div class="flash-{{ category }}">{{ m }}</div>
   {% endfor %}
 {% endwith %}
+
+<h2>冷盘读盘调度（同一时刻只读一块，急包优先）</h2>
+<div class="sched">
+  等待读盘：<b>急包 {{ scheduler_info.waiting_urgent }}</b> 个 ·
+  普通包 {{ scheduler_info.waiting_normal }} 个&nbsp;&nbsp;|&nbsp;&nbsp;
+  急包当前连续读块：<b>{{ scheduler_info.urgent_streak }}</b> / {{ scheduler_info.urgent_max_blocks }}
+  <span class="muted">（有未暂停普通包在等时，急包最多连读 {{ scheduler_info.urgent_max_blocks }} 块后让一个普通包读一块；暂停的包让出读盘机会）</span>
+  <div class="logbox">
+    <table>
+      <tr><th>时间</th><th>事件</th><th>副本号</th><th>冷包</th><th>类型</th><th>已读块序</th><th>字节</th></tr>
+      {% for e in scheduler_info.read_log %}
+      <tr>
+        <td class="mono">{{ e.time }}</td>
+        <td>{% if e.kind == 'fail' %}<span class="tag st-FAILED">失败</span>{% else %}读块{% endif %}</td>
+        <td class="mono">{{ e.copy_id }}</td>
+        <td class="mono">{{ e.package_id }}</td>
+        <td>{% if e.urgent %}<span class="tag urgent">加急</span>{% else %}普通{% endif %}</td>
+        <td>{{ e.block_no }}</td>
+        <td>{{ e.bytes }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">（暂无读盘记录）</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+</div>
 
 <h2>热卷用量（恢复中的副本也计入）</h2>
 {% set pct = (used * 100 / quota) | round(1) %}
@@ -55,6 +87,11 @@
         <input type="hidden" name="package_id" value="{{ p.id }}">
         <button type="submit">申请调阅</button>
       </form>
+      <form method="post" action="{{ url_for('create_order_form') }}">
+        <input type="hidden" name="package_id" value="{{ p.id }}">
+        <input type="hidden" name="urgent" value="1">
+        <button type="submit" title="故障复核加急：恢复中则把本次恢复提为加急，同包共用副本与热卷预留">加急申请</button>
+      </form>
       <form method="post" action="{{ url_for('toggle_corrupt', package_id=p.id) }}">
         <button type="submit">{{ '恢复完好' if p.corrupted else '模拟损坏' }}</button>
       </form>
@@ -63,9 +100,9 @@
   {% endfor %}
 </table>
 
-<h2>热副本</h2>
+<h2>热副本（加急状态与拷贝进度）</h2>
 <table>
-  <tr><th>副本号</th><th>冷包</th><th>状态</th><th>恢复进度</th><th>占用</th><th>未归还单</th><th>操作</th></tr>
+  <tr><th>副本号</th><th>冷包</th><th>状态</th><th>类型</th><th>恢复进度</th><th>已读块数</th><th>占用</th><th>未归还单</th><th>操作</th></tr>
   {% for c in copies %}
   <tr>
     <td class="mono">{{ c.id }}</td>
@@ -74,7 +111,14 @@
       <span class="tag st-{{ c.state }}">{{ copy_labels[c.state] }}</span>
       {% if c.paused %}<span class="tag st-RETURNED">已暂停</span>{% endif %}
     </td>
-    <td>{{ (c.progress * 100 / c.reserved) | round(1) }}%</td>
+    <td>{% if c.urgent %}<span class="tag urgent">加急</span>{% else %}普通{% endif %}</td>
+    <td>
+      <span class="bar" style="width:160px;height:12px">
+        <div class="{% if c.urgent %}urg{% endif %}" style="width: {{ (c.progress * 100 / c.reserved) | round(0) | int }}%"></div>
+      </span>
+      {{ (c.progress * 100 / c.reserved) | round(1) }}%
+    </td>
+    <td>{{ c.blocks_read }}</td>
     <td>{{ (c.reserved / 1048576) | round(0) | int }} MiB</td>
     <td>{{ active_counts[c.id] }}</td>
     <td>
@@ -82,6 +126,13 @@
       <form method="post" action="{{ url_for('toggle_pause', copy_id=c.id) }}">
         <button type="submit">{{ '继续恢复' if c.paused else '暂停恢复' }}</button>
       </form>
+      {% if not c.urgent %}
+      <form method="post" action="{{ url_for('escalate_copy_form', copy_id=c.id) }}">
+        <button type="submit">提为加急</button>
+      </form>
+      {% else %}
+      <span class="tag urgent">加急中</span>
+      {% endif %}
       {% elif active_counts[c.id] == 0 %}
       <form method="post" action="{{ url_for('evict_copy', copy_id=c.id) }}">
         <button type="submit">回收</button>
@@ -92,18 +143,19 @@
     </td>
   </tr>
   {% else %}
-  <tr><td colspan="7" class="muted">（空）</td></tr>
+  <tr><td colspan="9" class="muted">（空）</td></tr>
   {% endfor %}
 </table>
 
 <h2>调阅单</h2>
 <table>
-  <tr><th>单号</th><th>冷包</th><th>状态</th><th>错误信息</th><th>下载次数</th><th>申请时间</th><th>操作</th></tr>
+  <tr><th>单号</th><th>冷包</th><th>状态</th><th>类型</th><th>错误信息</th><th>下载次数</th><th>申请时间</th><th>操作</th></tr>
   {% for o in orders %}
   <tr>
     <td class="mono">{{ o.id }}</td>
     <td class="mono">{{ o.package_id }}</td>
     <td><span class="tag st-{{ o.state }}">{{ order_labels[o.state] }}</span></td>
+    <td>{% if o.urgent %}<span class="tag urgent">加急</span>{% else %}普通{% endif %}</td>
     <td>{{ o.error }}</td>
     <td>{{ o.downloads }}</td>
     <td class="mono">{{ o.created_at }}</td>
@@ -117,7 +169,7 @@
     </td>
   </tr>
   {% else %}
-  <tr><td colspan="7" class="muted">（空）</td></tr>
+  <tr><td colspan="8" class="muted">（空）</td></tr>
   {% endfor %}
 </table>
 
