@@ -1,0 +1,18 @@
+services:
+  web:
+    build: ./app
+    image: cold-archive-demo:latest
+    ports:
+      - "8080:8000"
+    environment:
+      HOT_QUOTA_BYTES: "67108864"     # 热卷字节限额：64 MiB
+      RESTORE_CHUNK_BYTES: "1048576"  # 恢复分块大小：1 MiB
+      RESTORE_CHUNK_DELAY: "0.15"     # 每块恢复耗时（秒），便于观察暂停/继续
+    volumes:
+      - cold_data:/data/cold          # 冷盘：保留冷包原件与校验清单
+      - hot_data:/data/hot            # 热卷：存放恢复出的热副本
+    restart: unless-stopped
+
+volumes:
+  cold_data:
+  hot_data:

@@ -1,0 +1,4 @@
+# 本地运行残留
+app/data/
+__pycache__/
+*.pyc

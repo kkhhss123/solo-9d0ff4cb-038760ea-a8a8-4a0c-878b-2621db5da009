@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="2">
+<title>冷存录波包调阅平台</title>
+<style>
+  body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:24px;color:#222;font-size:14px}
+  h1{font-size:22px;margin-bottom:4px}
+  h2{font-size:16px;margin-top:26px}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th,td{border:1px solid #ddd;padding:6px 8px;text-align:left}
+  th{background:#f4f6f8}
+  .bar{display:inline-block;background:#e5e7eb;border-radius:4px;height:16px;width:420px;vertical-align:middle;overflow:hidden}
+  .bar>div{background:#3b82f6;height:16px}
+  .bar>div.hot{background:#ef4444}
+  .flash-ok{background:#ecfdf5;border:1px solid #a7f3d0;padding:8px;margin:6px 0;border-radius:4px}
+  .flash-error{background:#fef2f2;border:1px solid #fecaca;padding:8px;margin:6px 0;border-radius:4px}
+  button{padding:3px 10px;font-size:12px;cursor:pointer}
+  .tag{padding:1px 6px;border-radius:3px;font-size:12px;white-space:nowrap}
+  .st-RESTORING{background:#fef9c3}.st-READY{background:#dcfce7}
+  .st-FAILED{background:#fee2e2}.st-RETURNED{background:#e5e7eb}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  form{display:inline}
+  .muted{color:#666;font-size:12px}
+</style>
+</head>
+<body>
+<h1>冷存录波包调阅平台</h1>
+<div class="muted">检修员复核振动异常专用 · 页面每 2 秒自动刷新</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, m in messages %}
+    <div class="flash-{{ category }}">{{ m }}</div>
+  {% endfor %}
+{% endwith %}
+
+<h2>热卷用量（恢复中的副本也计入）</h2>
+{% set pct = (used * 100 / quota) | round(1) %}
+<span class="bar"><div class="{% if pct > 85 %}hot{% endif %}" style="width: {{ (used * 100 / quota) | round(0) | int }}%"></div></span>
+&nbsp;{{ used }} / {{ quota }} 字节（{{ pct }}%）
+
+<h2>冷包（冷盘保留原件，内置 SHA-256 校验值）</h2>
+<table>
+  <tr><th>包号</th><th>名称</th><th>大小</th><th>SHA-256</th><th>冷包状态</th><th>操作</th></tr>
+  {% for p in packages %}
+  <tr>
+    <td class="mono">{{ p.id }}</td>
+    <td>{{ p.title }}</td>
+    <td>{{ (p.size / 1048576) | round(0) | int }} MiB</td>
+    <td class="mono">{{ p.sha256[:16] }}…</td>
+    <td>{% if p.corrupted %}<span class="tag st-FAILED">已标记损坏</span>{% else %}<span class="tag st-READY">完好</span>{% endif %}</td>
+    <td>
+      <form method="post" action="{{ url_for('create_order_form') }}">
+        <input type="hidden" name="package_id" value="{{ p.id }}">
+        <button type="submit">申请调阅</button>
+      </form>
+      <form method="post" action="{{ url_for('toggle_corrupt', package_id=p.id) }}">
+        <button type="submit">{{ '恢复完好' if p.corrupted else '模拟损坏' }}</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>热副本</h2>
+<table>
+  <tr><th>副本号</th><th>冷包</th><th>状态</th><th>恢复进度</th><th>占用</th><th>未归还单</th><th>操作</th></tr>
+  {% for c in copies %}
+  <tr>
+    <td class="mono">{{ c.id }}</td>
+    <td class="mono">{{ c.package_id }}</td>
+    <td>
+      <span class="tag st-{{ c.state }}">{{ copy_labels[c.state] }}</span>
+      {% if c.paused %}<span class="tag st-RETURNED">已暂停</span>{% endif %}
+    </td>
+    <td>{{ (c.progress * 100 / c.reserved) | round(1) }}%</td>
+    <td>{{ (c.reserved / 1048576) | round(0) | int }} MiB</td>
+    <td>{{ active_counts[c.id] }}</td>
+    <td>
+      {% if c.state == 'RESTORING' %}
+      <form method="post" action="{{ url_for('toggle_pause', copy_id=c.id) }}">
+        <button type="submit">{{ '继续恢复' if c.paused else '暂停恢复' }}</button>
+      </form>
+      {% elif active_counts[c.id] == 0 %}
+      <form method="post" action="{{ url_for('evict_copy', copy_id=c.id) }}">
+        <button type="submit">回收</button>
+      </form>
+      {% else %}
+      <span class="muted">有未归还单，保留</span>
+      {% endif %}
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7" class="muted">（空）</td></tr>
+  {% endfor %}
+</table>
+
+<h2>调阅单</h2>
+<table>
+  <tr><th>单号</th><th>冷包</th><th>状态</th><th>错误信息</th><th>下载次数</th><th>申请时间</th><th>操作</th></tr>
+  {% for o in orders %}
+  <tr>
+    <td class="mono">{{ o.id }}</td>
+    <td class="mono">{{ o.package_id }}</td>
+    <td><span class="tag st-{{ o.state }}">{{ order_labels[o.state] }}</span></td>
+    <td>{{ o.error }}</td>
+    <td>{{ o.downloads }}</td>
+    <td class="mono">{{ o.created_at }}</td>
+    <td>
+      {% if o.state == 'READY' %}
+      <a href="{{ url_for('download_order', order_id=o.id) }}"><button type="button">下载</button></a>
+      <form method="post" action="{{ url_for('return_order_form', order_id=o.id) }}">
+        <button type="submit">归还</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7" class="muted">（空）</td></tr>
+  {% endfor %}
+</table>
+
+</body>
+</html>
